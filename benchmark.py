@@ -10,7 +10,7 @@ HOW TO RUN:
   python benchmark.py --data data --out results
 """
 
-import argparse, random, subprocess, tempfile, time
+import argparse, random, shutil, subprocess, tempfile, time
 from pathlib import Path
 import pandas as pd
 from Bio import AlignIO, SeqIO
@@ -29,7 +29,26 @@ def acc(name):
 
 
 def run(cmd):
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    """Run an external command and preserve a useful error message."""
+    try:
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    except FileNotFoundError as exc:
+        raise RuntimeError(
+            f"Required executable is not installed or not on PATH: {cmd[0]}"
+        ) from exc
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or "").strip()
+        raise RuntimeError(f"Command failed ({' '.join(map(str, cmd))}): {detail}") from exc
+
+
+def require_tools():
+    missing = [tool for tool in ("hmmbuild", "hmmsearch", "makeblastdb", "blastp")
+               if shutil.which(tool) is None]
+    if missing:
+        raise SystemExit(
+            "Missing required command-line tools: " + ", ".join(missing) +
+            ". Install HMMER and BLAST+ and make sure they are on PATH."
+        )
 
 
 def write_fasta(path, items):
@@ -42,7 +61,18 @@ def clean(seq):
     return str(seq).replace("-", "").replace(".", "").upper()
 
 
-def blast_best(query_fa, db_fa, tmp, cols="qseqid bitscore pident", evalue=1000):
+def read_fasta(path):
+    with open(path) as handle:
+        records = [(acc(r.id), clean(r.seq)) for r in SeqIO.parse(handle, "fasta")]
+    if not records:
+        raise ValueError(f"FASTA file is empty: {path}")
+    if any(not seq for _, seq in records):
+        raise ValueError(f"FASTA file contains an empty sequence: {path}")
+    return records
+
+
+def blast_best(query_fa, db_fa, tmp, cols="qseqid bitscore pident", evalue=1000,
+               threads=1):
     """finds the best hit (by bitscore) per query against db_fa and returns (dict, makedb_time, blast_time)."""
     db = str(tmp / (Path(db_fa).stem + "_db"))
     t0 = time.perf_counter()
@@ -50,12 +80,12 @@ def blast_best(query_fa, db_fa, tmp, cols="qseqid bitscore pident", evalue=1000)
     t1 = time.perf_counter()
     out = tmp / "blast.tsv"
     run(["blastp", "-query", str(query_fa), "-db", db, "-evalue", str(evalue),
-         "-max_target_seqs", "1000", "-num_threads", "1",
+         "-max_target_seqs", "1", "-num_threads", str(threads),
          "-outfmt", f"6 {cols}", "-out", str(out)])
     t2 = time.perf_counter()
     best = {}
-    for line in open(out):
-        q, bits, pid = line.split("\t")[:3]
+    for line in out.open():
+        q, bits, pid = line.rstrip("\n").split("\t")[:3]
         bits, pid = float(bits), float(pid)
         if q not in best or bits > best[q][0]:
             best[q] = (bits, pid)
@@ -63,7 +93,13 @@ def blast_best(query_fa, db_fa, tmp, cols="qseqid bitscore pident", evalue=1000)
 
 
 def load_family(fam_dir, args, rng, tmp):
+    required = [fam_dir / name for name in ("seed.sto", "members.fasta", "negatives.fasta")]
+    missing = [str(p) for p in required if not p.is_file()]
+    if missing:
+        raise ValueError(f"{fam_dir.name}: missing required input file(s): {', '.join(missing)}")
     aln = AlignIO.read(fam_dir / "seed.sto", "stockholm")
+    if not aln:
+        raise ValueError(f"{fam_dir.name}: seed.sto has no aligned sequences")
     seed_acc = {acc(r.id) for r in aln}
     train_seqs = {r.id: clean(r.seq) for r in aln}
     seed_fa = tmp / "seed_all.fa"
@@ -80,10 +116,13 @@ def load_family(fam_dir, args, rng, tmp):
     n_before = len(pos)
 
     # leakage filter: drop positives too similar to any seed sequence
-    pos_fa = tmp / "pos_all.fa"
-    write_fasta(pos_fa, pos)
-    best, _, _ = blast_best(pos_fa, seed_fa, tmp)
-    pos = [(a, s) for a, s in pos if best.get(a, (0, 0))[1] < args.max_id]
+    if not pos:
+        raise ValueError(f"{fam_dir.name}: no positive test sequences remain before filtering")
+    if args.max_id < 100:
+        pos_fa = tmp / "pos_all.fa"
+        write_fasta(pos_fa, pos)
+        best, _, _ = blast_best(pos_fa, seed_fa, tmp, threads=args.leakage_threads)
+        pos = [(a, s) for a, s in pos if best.get(a, (0, 0))[1] < args.max_id]
     print(f"  positives: {n_before} -> {len(pos)} after <{args.max_id}% identity filter")
     if len(pos) > args.max_pos:
         rng.shuffle(pos)
@@ -91,10 +130,14 @@ def load_family(fam_dir, args, rng, tmp):
         print(f"  positives capped at {args.max_pos}")
 
     # negatives: unrelated families; never the family's own members
-    neg = [(acc(r.id), str(r.seq).upper()) for r in SeqIO.parse(fam_dir / "negatives.fasta", "fasta")
+    neg = [(acc(r.id), clean(r.seq)) for r in SeqIO.parse(fam_dir / "negatives.fasta", "fasta")
            if acc(r.id) not in seed_acc and acc(r.id) not in seen_acc]
     rng.shuffle(neg)
     neg = neg[: args.neg_ratio * len(pos)]
+    if not pos:
+        raise ValueError(f"{fam_dir.name}: leakage filter removed every positive sequence")
+    if not neg:
+        raise ValueError(f"{fam_dir.name}: no negative test sequences are available")
     print(f"  negatives: {len(neg)}")
     return aln, train_seqs, pos, neg
 
@@ -111,7 +154,7 @@ def score_hmmer(aln, chosen, test_fa, labels, tmp):
          str(hmm), str(test_fa)])
     t2 = time.perf_counter()
     sc = {}
-    for line in open(tbl):
+    for line in tbl.open():
         if not line.startswith("#"):
             f = line.split()
             sc[f[0]] = float(f[5])
@@ -135,13 +178,43 @@ def main():
     ap.add_argument("--max-pos", type=int, default=2000, help="cap on test positives per family (keeps runs fast)")
     ap.add_argument("--neg-ratio", type=int, default=10)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--leakage-threads", type=int, default=4,
+                    help="CPU threads for the preprocessing leakage filter")
+    ap.add_argument("--no-leakage-filter", action="store_true",
+                    help="keep positives similar to seed sequences (not recommended)")
     args = ap.parse_args()
 
-    out = Path(args.out); out.mkdir(exist_ok=True)
+    if args.reps < 1 or args.neg_ratio < 1 or args.max_pos < 1 or args.leakage_threads < 1:
+        ap.error("--reps, --neg-ratio, --max-pos, and --leakage-threads must be positive")
+    if any(k < 1 for k in args.sizes):
+        ap.error("--sizes values must be positive")
+    if not 0 <= args.max_id <= 100:
+        ap.error("--max-id must be between 0 and 100")
+    if args.no_leakage_filter:
+        args.max_id = 100.0
+    require_tools()
+
+    data = Path(args.data)
+    if not data.is_dir():
+        ap.error(f"data directory does not exist: {data}")
+    family_files = {"seed.sto", "members.fasta", "negatives.fasta"}
+    if family_files.issubset({p.name for p in data.iterdir()}):
+        families = [data]
+    else:
+        # Ignore data-preparation directories (for example negative_seeds/)
+        # that are not complete benchmark families.
+        families = sorted(
+            p for p in data.iterdir()
+            if p.is_dir() and family_files.issubset({child.name for child in p.iterdir()})
+        )
+    if not families:
+        ap.error(f"data directory contains no family directories: {data}")
+
+    out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(args.seed)
     rows, curves = [], {}
 
-    for fam_dir in sorted(p for p in Path(args.data).iterdir() if p.is_dir()):
+    for fam_dir in families:
         fam = fam_dir.name
         print(fam)
         with tempfile.TemporaryDirectory() as td:
@@ -153,7 +226,7 @@ def main():
             write_fasta(test_fa, [(n, s) for n, s, _ in test])
             ids = [n for n, _, _ in test]
             y = [l for _, _, l in test]
-            all_ids = list(train_seqs)
+            all_ids = sorted(train_seqs)
             for k in args.sizes:
                 if k > len(all_ids):
                     continue
@@ -169,13 +242,14 @@ def main():
                         if rep == 0:
                             curves[(fam, method, k)] = roc_curve(y, s)[:2]
                     print(f"  k={k} rep={rep} done")
+    if not rows:
+        raise SystemExit("No benchmark rows were produced. Check family sizes and --sizes.")
     df = pd.DataFrame(rows)
-    df.to_csv(out / "results.csv", index=False)
-
     # plots: metric vs training size (mean +/- sd over reps)
     fams = sorted(df.family.unique())
     fig, axes = plt.subplots(len(fams), 3, figsize=(14, 3.6 * len(fams)), squeeze=False)
     df["total_s"] = df.build_s + df.search_s
+    df.to_csv(out / "results.csv", index=False)
     for r, fam in enumerate(fams):
         for c, (col, title) in enumerate([("roc_auc", "ROC-AUC"), ("pr_auc", "PR-AUC"), ("total_s", "Runtime (s)")]):
             ax = axes[r][c]
@@ -196,7 +270,9 @@ def main():
         ax.plot([0, 1], [0, 1], "k--", lw=0.5)
         ax.set_title(f"{fam} ROC (k={kmax})"); ax.set_xlabel("FPR"); ax.set_ylabel("TPR"); ax.legend()
     fig.tight_layout(); fig.savefig(out / "roc_curves.png", dpi=200)
-    print(df.groupby(["family", "method", "k"])[["roc_auc", "pr_auc", "total_s"]].mean().round(3))
+    summary = df.groupby(["family", "method", "k"])[["roc_auc", "pr_auc", "total_s"]].mean().round(3)
+    summary.to_csv(out / "summary.csv")
+    print(summary)
 
 
 if __name__ == "__main__":
