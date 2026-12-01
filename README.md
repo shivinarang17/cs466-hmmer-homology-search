@@ -48,7 +48,7 @@ identity to a seed sequence by default to reduce train/test leakage.
 python benchmark.py --data data --out results
 ```
 
-Useful options include `--sizes 1 2 5 10 20 50`, `--reps 5`, `--max-pos 2000`,
+Useful options include `--sizes 1 2 5 10 20 50`, `--reps 20`, `--max-pos 2000`,
 `--neg-ratio 10`, and `--seed 0`. Use `--no-leakage-filter` only for a
 deliberate ablation.
 
@@ -58,6 +58,22 @@ The output directory contains:
 - `summary.csv`: means grouped by family, method, and training size
 - `metrics_vs_training_size.png`: ROC-AUC, PR-AUC, and runtime plots
 - `roc_curves.png`: ROC curves at the largest available training size
+
+## Additional analysis
+
+After a benchmark run, generate confidence intervals, replicate summaries,
+method-gap plots, runtime scaling plots, and a short meta-analysis with:
+
+```bash
+python analyze_results.py \
+  --input results/final/results.csv \
+  --out results/final/analysis
+```
+
+The analysis directory contains `accuracy_vs_training_size.png`,
+`runtime_vs_training_size.png`, `method_gap_vs_training_size.png`,
+`replicate_distributions.png`, `runtime_speedup_heatmap.png`,
+`summary_with_ci.csv`, and `meta_analysis.md`.
 
 ## Design notes
 

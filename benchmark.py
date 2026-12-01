@@ -173,7 +173,7 @@ def main():
     ap.add_argument("--data", default="data")
     ap.add_argument("--out", default="results")
     ap.add_argument("--sizes", type=int, nargs="+", default=[1, 2, 5, 10, 20, 50])
-    ap.add_argument("--reps", type=int, default=5, help="random training subsamples per size")
+    ap.add_argument("--reps", type=int, default=20, help="random training subsamples per size")
     ap.add_argument("--max-id", type=float, default=30.0, help="drop test positives with >= this %% identity to any seed seq")
     ap.add_argument("--max-pos", type=int, default=2000, help="cap on test positives per family (keeps runs fast)")
     ap.add_argument("--neg-ratio", type=int, default=10)
