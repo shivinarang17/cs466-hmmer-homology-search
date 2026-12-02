@@ -7,7 +7,7 @@ DATA INPUT FORMAT:
   data/<FAMILY>/negatives.fasta  sequences from unrelated Pfam families (FASTA)
 
 HOW TO RUN:
-  python benchmark.py --data data --out results
+  python src/benchmark.py --data data --out results
 """
 
 import argparse, bisect, random, shutil, subprocess, tempfile, time

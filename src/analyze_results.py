@@ -3,7 +3,7 @@ This script generates reproducible analysis plots and meta-analysis for benchmar
 We directly reference these generated plots in the presentation and the final report.
 
 HOW TO RUN:
-    python analyze_results.py --input results/final/results.csv \
+    python src/analyze_results.py --input results/final/results.csv \
         --out results/final/analysis
 """
 

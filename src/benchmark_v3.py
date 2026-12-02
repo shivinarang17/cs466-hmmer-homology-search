@@ -8,7 +8,7 @@ Expected family files:
   seed.sto, full.sto.gz, members.fasta, negatives_v2.fasta
 
 Example:
-  python benchmark_v3.py --data data --out results/v3 \
+  python src/benchmark_v3.py --data data --out results/v3 \
       --negatives-file negatives_v2.fasta --neg-ratio 2
 """
 
