@@ -10,7 +10,7 @@ HOW TO RUN:
   python benchmark.py --data data --out results
 """
 
-import argparse, random, shutil, subprocess, tempfile, time
+import argparse, bisect, random, shutil, subprocess, tempfile, time
 from pathlib import Path
 import pandas as pd
 from Bio import AlignIO, SeqIO
@@ -71,6 +71,33 @@ def read_fasta(path):
     return records
 
 
+def select_negatives(positives, negatives, ratio, rng, match_lengths=False):
+    """Select negatives, optionally matching the positive length distribution."""
+    candidates = list(negatives)
+    rng.shuffle(candidates)
+    target_count = min(len(candidates), ratio * len(positives))
+    if not match_lengths:
+        return candidates[:target_count]
+
+    # Repeat positive lengths to preserve the distribution when ratio > 1.
+    target_lengths = [len(seq) for _, seq in positives]
+    target_lengths = (target_lengths * ratio)[:target_count]
+    by_length = sorted((len(item[1]), i, item) for i, item in enumerate(candidates))
+    lengths = [row[0] for row in by_length]
+    selected = []
+    for target in target_lengths:
+        if not by_length:
+            break
+        at = bisect.bisect_left(lengths, target)
+        choices = [j for j in (at - 1, at) if 0 <= j < len(by_length)]
+        best_distance = min(abs(lengths[j] - target) for j in choices)
+        best = [j for j in choices if abs(lengths[j] - target) == best_distance]
+        chosen = rng.choice(best)
+        selected.append(by_length.pop(chosen)[2])
+        lengths.pop(chosen)
+    return selected
+
+
 def blast_best(query_fa, db_fa, tmp, cols="qseqid bitscore pident", evalue=1000,
                threads=1):
     """finds the best hit (by bitscore) per query against db_fa and returns (dict, makedb_time, blast_time)."""
@@ -93,7 +120,7 @@ def blast_best(query_fa, db_fa, tmp, cols="qseqid bitscore pident", evalue=1000,
 
 
 def load_family(fam_dir, args, rng, tmp):
-    required = [fam_dir / name for name in ("seed.sto", "members.fasta", "negatives.fasta")]
+    required = [fam_dir / name for name in ("seed.sto", "members.fasta", args.negatives_file)]
     missing = [str(p) for p in required if not p.is_file()]
     if missing:
         raise ValueError(f"{fam_dir.name}: missing required input file(s): {', '.join(missing)}")
@@ -130,15 +157,15 @@ def load_family(fam_dir, args, rng, tmp):
         print(f"  positives capped at {args.max_pos}")
 
     # negatives: unrelated families; never the family's own members
-    neg = [(acc(r.id), clean(r.seq)) for r in SeqIO.parse(fam_dir / "negatives.fasta", "fasta")
+    neg = [(acc(r.id), clean(r.seq)) for r in SeqIO.parse(fam_dir / args.negatives_file, "fasta")
            if acc(r.id) not in seed_acc and acc(r.id) not in seen_acc]
-    rng.shuffle(neg)
-    neg = neg[: args.neg_ratio * len(pos)]
+    neg = select_negatives(pos, neg, args.neg_ratio, rng, args.match_negative_lengths)
     if not pos:
         raise ValueError(f"{fam_dir.name}: leakage filter removed every positive sequence")
     if not neg:
         raise ValueError(f"{fam_dir.name}: no negative test sequences are available")
-    print(f"  negatives: {len(neg)}")
+    suffix = " (length-matched)" if args.match_negative_lengths else ""
+    print(f"  negatives: {len(neg)}{suffix}")
     return aln, train_seqs, pos, neg
 
 
@@ -182,6 +209,10 @@ def main():
                     help="CPU threads for the preprocessing leakage filter")
     ap.add_argument("--no-leakage-filter", action="store_true",
                     help="keep positives similar to seed sequences (not recommended)")
+    ap.add_argument("--match-negative-lengths", action="store_true",
+                    help="sample negatives to match the positive length distribution")
+    ap.add_argument("--negatives-file", default="negatives.fasta",
+                    help="negative FASTA filename inside each family directory")
     args = ap.parse_args()
 
     if args.reps < 1 or args.neg_ratio < 1 or args.max_pos < 1 or args.leakage_threads < 1:

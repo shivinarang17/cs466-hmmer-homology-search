@@ -75,6 +75,20 @@ The analysis directory contains `accuracy_vs_training_size.png`,
 `replicate_distributions.png`, `runtime_speedup_heatmap.png`,
 `summary_with_ci.csv`, and `meta_analysis.md`.
 
+For the cluster-based experiment, use the separate `benchmark_v3.py` script:
+
+```bash
+python benchmark_v3.py \
+  --data data \
+  --out results/v3 \
+  --negatives-file negatives_v2.fasta \
+  --cluster-id 0.30 \
+  --cluster-coverage 0.80
+```
+
+This version keeps entire MMseqs2 clusters on one side of the train/test split
+and builds HMMER and BLASTP from the same training-side sequences.
+
 ## Design notes
 
 Training subsets are sampled from the seed alignment. HMMER builds a profile

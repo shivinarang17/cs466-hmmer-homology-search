@@ -208,14 +208,14 @@ def write_meta_analysis(df, summary, out):
                 lines.append(f"  - First k where HMMER mean {metric.upper()} >= BLASTP: {first if first is not None else 'not observed'}")
         speed = best.loc["BLASTP", "total_s"] / best.loc["HMMER", "total_s"]
         lines.append(f"  - BLASTP/HMMER runtime ratio at k={max_k}: {speed:.1f}x")
-    lines.extend([
-        "",
-        "## Interpretation cautions",
-        "- Negatives come from unrelated Pfam families, so the task may be easier than remote-homology detection.",
-        "- This analysis summarizes repeated random subsets; it does not replace cluster-based train/test splitting.",
-        "- Runtime includes profile/database construction and search, but not the one-time leakage-filter preprocessing.",
-        "- Near-perfect AUC values should be interpreted with the negative-set design and leakage controls in mind.",
-    ])
+    lines.extend(["", "## Interpretation cautions"])
+    lines.append("- Negatives come from unrelated Pfam families, so the task may be easier than remote-homology detection.")
+    if "n_train_clusters" in df.columns:
+        lines.append("- Training and positive test sequences are separated by whole MMseqs2 clusters; one-time clustering is not included in method runtime.")
+    else:
+        lines.append("- This analysis summarizes repeated random subsets; it does not replace cluster-based train/test splitting.")
+        lines.append("- Runtime includes profile/database construction and search, but not the one-time leakage-filter preprocessing.")
+    lines.append("- Near-perfect AUC values should be interpreted with the negative-set design and split strategy in mind.")
     (out / "meta_analysis.md").write_text("\n".join(lines) + "\n")
 
 
