@@ -165,7 +165,14 @@ def plot_speedup(df, out):
                        for family in families])
     ks = sorted(df["k"].unique())
     fig, ax = plt.subplots(figsize=(8, 2.8 + 0.5 * len(families)))
-    image = ax.imshow(matrix, aspect="auto", cmap="YlGnBu")
+    # Use a light-to-teal ombre so the speedup values remain readable in
+    # presentation screenshots and printed copies.  A white annotation box
+    # keeps the labels legible even in the darkest cells.
+    speedup_cmap = matplotlib.colors.LinearSegmentedColormap.from_list(
+        "speedup_ombre",
+        ["#f1f7f6", "#c7e7df", "#91cfc3", "#5aa99e", "#2f746f"],
+    )
+    image = ax.imshow(matrix, aspect="auto", cmap=speedup_cmap)
     ax.set_xticks(range(len(ks)), ks)
     ax.set_yticks(range(len(families)), families)
     ax.set_xlabel("Training sequences (k)")
@@ -175,7 +182,12 @@ def plot_speedup(df, out):
         for j in range(len(ks)):
             value = matrix[i, j]
             if np.isfinite(value):
-                ax.text(j, i, f"{value:.1f}x", ha="center", va="center", fontsize=9)
+                ax.text(
+                    j, i, f"{value:.1f}x", ha="center", va="center", fontsize=9,
+                    color="#173b3a", fontweight="semibold",
+                    bbox={"boxstyle": "round,pad=0.18", "facecolor": "white",
+                          "edgecolor": "none", "alpha": 0.72},
+                )
     fig.colorbar(image, ax=ax, label="BLASTP / HMMER runtime")
     fig.tight_layout()
     fig.savefig(out / "runtime_speedup_heatmap.png", dpi=220, bbox_inches="tight")
@@ -219,6 +231,87 @@ def write_meta_analysis(df, summary, out):
     (out / "meta_analysis.md").write_text("\n".join(lines) + "\n")
 
 
+def write_metric_tables(summary, out):
+    """Write compact tables suitable for reports and presentation slides."""
+    columns = [
+        "family", "k", "method", "roc_auc_mean", "roc_auc_std",
+        "pr_auc_mean", "pr_auc_std", "total_s_mean", "total_s_std",
+    ]
+    summary[columns].to_csv(out / "quantitative_metrics.csv", index=False)
+
+    rows = []
+    for _, row in summary.sort_values(["family", "k", "method"]).iterrows():
+        rows.append({
+            "Family": row["family"],
+            "Training sequences": int(row["k"]),
+            "Method": row["method"],
+            "ROC-AUC (mean ± SD)": f"{row['roc_auc_mean']:.3f} ± {row['roc_auc_std']:.3f}",
+            "PR-AUC (mean ± SD)": f"{row['pr_auc_mean']:.3f} ± {row['pr_auc_std']:.3f}",
+            "Runtime (s, mean ± SD)": f"{row['total_s_mean']:.3f} ± {row['total_s_std']:.3f}",
+        })
+    table = pd.DataFrame(rows)
+    table.to_csv(out / "quantitative_metrics_slide.csv", index=False)
+    (out / "quantitative_metrics.md").write_text(
+        "# Quantitative v3 metrics\n\n"
+        "Values are means ± standard deviations across the 20 random replicates.\n\n"
+        + table.to_markdown(index=False) + "\n"
+    )
+
+
+def plot_quantitative_table(summary, out):
+    """Render compact quantitative summary tables as slide-ready PNG figures."""
+    ordered = summary.sort_values(["family", "k", "method"])
+    auc_rows, runtime_rows = [], []
+    for (family, k), group in ordered.groupby(["family", "k"], sort=True):
+        values = {row["method"]: row for _, row in group.iterrows()}
+        auc_rows.append([
+            family, str(int(k)),
+            f"{values['HMMER']['roc_auc_mean']:.3f} ± {values['HMMER']['roc_auc_std']:.3f}",
+            f"{values['BLASTP']['roc_auc_mean']:.3f} ± {values['BLASTP']['roc_auc_std']:.3f}",
+            f"{values['HMMER']['pr_auc_mean']:.3f} ± {values['HMMER']['pr_auc_std']:.3f}",
+            f"{values['BLASTP']['pr_auc_mean']:.3f} ± {values['BLASTP']['pr_auc_std']:.3f}",
+        ])
+        runtime_rows.append([
+            family, str(int(k)),
+            f"{values['HMMER']['total_s_mean']:.3f} ± {values['HMMER']['total_s_std']:.3f}",
+            f"{values['BLASTP']['total_s_mean']:.3f} ± {values['BLASTP']['total_s_std']:.3f}",
+        ])
+
+    def render(rows, headers, title, filename, widths):
+        fig, ax = plt.subplots(figsize=(12, 0.55 * len(rows) + 1.8))
+        ax.axis("off")
+        table = ax.table(cellText=rows, colLabels=headers, cellLoc="center",
+                         colLoc="center", colWidths=widths, loc="center")
+        table.auto_set_font_size(False)
+        table.set_fontsize(11)
+        table.scale(1, 1.65)
+        for (row, col), cell in table.get_celld().items():
+            cell.set_edgecolor("#d4e5e2")
+            if row == 0:
+                cell.set_facecolor("#2f746f")
+                cell.set_text_props(color="white", weight="bold")
+            else:
+                cell.set_facecolor("#f1f7f6" if row % 2 else "#dcefeb")
+        ax.set_title(title, fontsize=16, weight="bold", pad=16, color="#173b3a")
+        fig.tight_layout()
+        fig.savefig(out / filename, dpi=220, bbox_inches="tight", facecolor="white")
+        plt.close(fig)
+
+    render(
+        auc_rows,
+        ["Family", "Training\nsequences", "HMMER\nROC-AUC", "BLASTP\nROC-AUC",
+         "HMMER\nPR-AUC", "BLASTP\nPR-AUC"],
+        "v3 quantitative accuracy results (mean ± SD; 20 replicates)",
+        "quantitative_auc_table.png", [0.16, 0.15, 0.18, 0.18, 0.18, 0.18],
+    )
+    render(
+        runtime_rows,
+        ["Family", "Training\nsequences", "HMMER runtime\n(seconds)", "BLASTP runtime\n(seconds)"],
+        "v3 runtime results (mean ± SD; 20 replicates)",
+        "quantitative_runtime_table.png", [0.20, 0.18, 0.30, 0.30],
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", default="results/final/results.csv")
@@ -234,6 +327,8 @@ def main():
     plot_method_gaps(df, out)
     plot_replicate_distributions(df, out)
     plot_speedup(df, out)
+    write_metric_tables(summary, out)
+    plot_quantitative_table(summary, out)
     write_meta_analysis(df, summary, out)
     print(f"Analyzed {len(df)} rows across {df['family'].nunique()} families.")
     print(f"Wrote plots and meta-analysis to {out}")
