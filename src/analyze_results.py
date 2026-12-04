@@ -227,6 +227,9 @@ def write_meta_analysis(df, summary, out):
     else:
         lines.append("- This analysis summarizes repeated random subsets; it does not replace cluster-based train/test splitting.")
         lines.append("- Runtime includes profile/database construction and search, but not the one-time leakage-filter preprocessing.")
+    if "n_seed" in df.columns:
+        lines.append("- This is a seed-only sensitivity analysis; it does not use the Pfam full-family alignment.")
+        lines.append("- Seed-only test sets are small (15 PF00042 positives and 3 PF00046 positives), so these AUC estimates are less stable than the full-family v3 estimates.")
     lines.append("- Near-perfect AUC values should be interpreted with the negative-set design and split strategy in mind.")
     (out / "meta_analysis.md").write_text("\n".join(lines) + "\n")
 
@@ -312,6 +315,54 @@ def plot_quantitative_table(summary, out):
     )
 
 
+def plot_runtime_ci_table(summary, out):
+    """Render runtime means and 95% CIs in a speedup-table-like figure."""
+    families = sorted(summary["family"].unique())
+    ks = sorted(summary["k"].unique())
+    cells = []
+    for family in families:
+        row = []
+        for k in ks:
+            subset = summary[(summary["family"] == family) & (summary["k"] == k)]
+            values = {r["method"]: r for _, r in subset.iterrows()}
+            hmmer = values["HMMER"]
+            blastp = values["BLASTP"]
+            row.append(
+                f"HMMER {hmmer['total_s_mean']:.3f}s ± {hmmer['total_s_ci95']:.3f}\n"
+                f"BLASTP {blastp['total_s_mean']:.3f}s ± {blastp['total_s_ci95']:.3f}"
+            )
+        cells.append(row)
+
+    fig, ax = plt.subplots(figsize=(3.0 * len(ks) + 1.8, 1.8 * len(families) + 2.0))
+    ax.axis("off")
+    table = ax.table(
+        cellText=cells,
+        rowLabels=families,
+        colLabels=[f"k={k}" for k in ks],
+        cellLoc="center",
+        rowLoc="center",
+        colLoc="center",
+        loc="center",
+    )
+    table.auto_set_font_size(False)
+    table.set_fontsize(9)
+    table.scale(1, 2.1)
+    for (row, col), cell in table.get_celld().items():
+        cell.set_edgecolor("#d4e5e2")
+        if row == 0 or col == -1:
+            cell.set_facecolor("#2f746f")
+            cell.set_text_props(color="white", weight="bold")
+        else:
+            cell.set_facecolor("#f1f7f6" if row % 2 else "#dcefeb")
+    ax.set_title(
+        "v4 runtime by training size (mean ± 95% CI; 20 replicates)",
+        fontsize=15, weight="bold", pad=18, color="#173b3a",
+    )
+    fig.tight_layout()
+    fig.savefig(out / "runtime_ci_table.png", dpi=220, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", default="results/final/results.csv")
@@ -329,6 +380,7 @@ def main():
     plot_speedup(df, out)
     write_metric_tables(summary, out)
     plot_quantitative_table(summary, out)
+    plot_runtime_ci_table(summary, out)
     write_meta_analysis(df, summary, out)
     print(f"Analyzed {len(df)} rows across {df['family'].nunique()} families.")
     print(f"Wrote plots and meta-analysis to {out}")
